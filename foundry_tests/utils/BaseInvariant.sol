@@ -36,7 +36,10 @@ abstract contract BaseInvariant is Setup {
         assertLe(vault.maxRedeem(msg.sender), vault.totalSupply());
         assertLe(vault.maxRedeem(msg.sender), vault.balanceOf(msg.sender));
         if (unreportedLoss) {
-            assertLe(vault.maxRedeem(msg.sender, 0), vault.totalIdle());
+            assertLe(
+                vault.maxRedeem(msg.sender, 0),
+                vault.convertToShares(vault.totalIdle())
+            );
         } else {
             assertLe(vault.maxRedeem(msg.sender, 0), vault.totalSupply());
             assertLe(

@@ -1,4 +1,4 @@
-# @version 0.3.10
+#pragma version 0.4.3
 #pragma evm-version paris
 
 interface IVault:
@@ -80,7 +80,7 @@ reentry_amount: public(uint256)
 
 reenter_post_deposit: public(bool)
 
-@external
+@deploy
 def __init__(
     default_deposit_limit: uint256,
     default_withdraw_limit: uint256,
@@ -100,7 +100,7 @@ def available_deposit_limit(receiver: address) -> uint256:
     if self.default_deposit_limit == max_value(uint256):
         return max_value(uint256)
         
-    return self.default_deposit_limit - IVault(msg.sender).totalAssets()
+    return self.default_deposit_limit - staticcall IVault(msg.sender).totalAssets()
 
 @view
 @external
@@ -124,7 +124,7 @@ def post_deposit(sender: address, receiver: address, assets: uint256, shares: ui
     self.post_deposit_count += 1
 
     if self.reenter_post_deposit:
-        success: bool = IVault(msg.sender).transfer(self.reentry_receiver, self.reentry_amount)
+        success: bool = extcall IVault(msg.sender).transfer(self.reentry_receiver, self.reentry_amount)
         assert success
 
 @external
@@ -146,9 +146,9 @@ def post_transfer(caller: address, sender: address, receiver: address, shares: u
     self.last_transfer_sender = sender
     self.last_transfer_receiver = receiver
     self.last_transfer_shares = shares
-    self.last_transfer_sender_balance = IVault(msg.sender).balanceOf(sender)
-    self.last_transfer_receiver_balance = IVault(msg.sender).balanceOf(receiver)
-    self.last_transfer_allowance = IVault(msg.sender).allowance(sender, caller)
+    self.last_transfer_sender_balance = staticcall IVault(msg.sender).balanceOf(sender)
+    self.last_transfer_receiver_balance = staticcall IVault(msg.sender).balanceOf(receiver)
+    self.last_transfer_allowance = staticcall IVault(msg.sender).allowance(sender, caller)
     self.post_transfer_count += 1
 
     log TransferHookCalled(caller, sender, receiver, shares)
@@ -158,17 +158,17 @@ def post_transfer(caller: address, sender: address, receiver: address, shares: u
     # transfer callback must not recurse until gas exhaustion and fake a lock failure.
     self.post_transfer_reentry_mode = 0
     if reentry_mode == 1:
-        success: bool = IVault(msg.sender).transfer(self.reentry_receiver, self.reentry_amount)
+        success: bool = extcall IVault(msg.sender).transfer(self.reentry_receiver, self.reentry_amount)
         assert success
     elif reentry_mode == 2:
-        success: bool = IVault(msg.sender).transferFrom(
+        success: bool = extcall IVault(msg.sender).transferFrom(
             self.reentry_sender,
             self.reentry_receiver,
             self.reentry_amount,
         )
         assert success
     elif reentry_mode == 3:
-        redeemed_assets: uint256 = IVault(msg.sender).redeem(1, self, self)
+        redeemed_assets: uint256 = extcall IVault(msg.sender).redeem(1, self, self)
         assert redeemed_assets > 0
 
 @external

@@ -1,7 +1,7 @@
-# @version 0.3.10
+#pragma version 0.4.3
 #pragma evm-version paris
 
-from vyper.interfaces import ERC20
+from ethereum.ercs import IERC20
 
 # INTERFACES #
 struct StrategyParams:
@@ -60,7 +60,7 @@ refund_ratios: public(HashMap[address, uint256])
 asset: public(address)
 
 
-@external
+@deploy
 def __init__(asset: address):
     self.fee_manager = msg.sender
     self.asset = asset
@@ -72,7 +72,7 @@ def report(strategy: address, gain: uint256, loss: uint256) -> (uint256, uint256
     total_refunds: uint256 = 0
 
     # management_fee is charged in both profit and loss scenarios
-    strategy_params: StrategyParams = IVault(msg.sender).strategies(strategy)
+    strategy_params: StrategyParams = staticcall IVault(msg.sender).strategies(strategy)
     fee: Fee = self.fees[strategy]
     duration: uint256 = block.timestamp - strategy_params.last_report
 
@@ -81,25 +81,25 @@ def report(strategy: address, gain: uint256, loss: uint256) -> (uint256, uint256
         (strategy_params.current_debt)
         * duration
         * fee.management_fee
-        / MAX_BPS
-        / SECS_PER_YEAR
+        // MAX_BPS
+        // SECS_PER_YEAR
     )
 
     if gain > 0:
-        total_fees += (gain * fee.performance_fee) / MAX_BPS
+        total_fees += (gain * fee.performance_fee) // MAX_BPS
         # ensure fee does not exceed more than 75% of gain
-        maximum_fee: uint256 = (gain * MAX_SHARE) / MAX_BPS
+        maximum_fee: uint256 = (gain * MAX_SHARE) // MAX_BPS
         # test with min?
         if total_fees > maximum_fee:
             return (maximum_fee, 0)
     else:
         # Now taking loss from its own funds. In the future versions could be from different mechanisms
-        asset_balance: uint256= ERC20(self.asset).balanceOf(self)
+        asset_balance: uint256= staticcall IERC20(self.asset).balanceOf(self)
         refund_ratio: uint256 = self.refund_ratios[strategy]
-        total_refunds = loss * refund_ratio / MAX_BPS
+        total_refunds = loss * refund_ratio // MAX_BPS
         if total_refunds > 0:
             # TODO: permissions implications. msg.sender should only be vault
-            self.erc20_safe_approve(IVault(self.asset).asset(), msg.sender, total_refunds)
+            self.erc20_safe_approve(staticcall IVault(self.asset).asset(), msg.sender, total_refunds)
         
     return (total_fees, total_refunds)
 
@@ -121,10 +121,10 @@ def erc20_safe_approve(token: address, spender: address, amount: uint256):
 
 
 @external
-def distribute(vault: ERC20):
+def distribute(vault: IERC20):
     assert msg.sender == self.fee_manager, "not fee manager"
-    rewards: uint256 = vault.balanceOf(self)
-    vault.transfer(msg.sender, rewards)
+    rewards: uint256 = staticcall vault.balanceOf(self)
+    extcall vault.transfer(msg.sender, rewards)
     log DistributeRewards(rewards)
 
 
@@ -161,7 +161,7 @@ def commit_fee_manager(future_fee_manager: address):
 @external
 def apply_fee_manager():
     assert msg.sender == self.fee_manager, "not fee manager"
-    assert self.future_fee_manager != ZERO_ADDRESS, "future fee manager != zero address"
+    assert self.future_fee_manager != empty(address), "future fee manager != zero address"
     future_fee_manager: address = self.future_fee_manager
     self.fee_manager = future_fee_manager
     log ApplyFeeManager(future_fee_manager)
@@ -176,7 +176,7 @@ def performance_fee_threshold() -> uint256:
 @view
 @internal
 def _performance_fee_threshold() -> uint256:
-    return MAX_BPS / 2
+    return MAX_BPS // 2
 
 
 @view

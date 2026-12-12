@@ -1,4 +1,4 @@
-# @version 0.3.10
+#pragma version 0.4.3
 #pragma evm-version paris
 
 """
@@ -100,7 +100,7 @@ default_protocol_fee_data: uint256
 # Custom fee to charge for a specific vault or strategy.
 custom_protocol_fee_data: HashMap[address, uint256]
 
-@external
+@deploy
 def __init__(name: String[64], vault_original: address, governance: address):
     self.name = name
     VAULT_ORIGINAL = vault_original
@@ -130,10 +130,10 @@ def deploy_new_vault(
     vault_address: address = create_minimal_proxy_to(
             VAULT_ORIGINAL, 
             value=0,
-            salt=keccak256(_abi_encode(msg.sender, asset, name, symbol))
+            salt=keccak256(abi_encode(msg.sender, asset, name, symbol))
         )
 
-    IVault(vault_address).initialize(
+    extcall IVault(vault_address).initialize(
         asset, 
         name, 
         symbol, 
