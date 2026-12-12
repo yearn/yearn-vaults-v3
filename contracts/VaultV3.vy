@@ -1,4 +1,4 @@
-# @version 0.3.10
+#pragma version 0.4.3
 #pragma evm-version paris
 #pragma optimize codesize
 
@@ -36,8 +36,8 @@
 
 # INTERFACES #
 
-from vyper.interfaces import ERC20
-from vyper.interfaces import ERC20Detailed
+from ethereum.ercs import IERC20
+from ethereum.ercs import IERC20Detailed
 
 interface IStrategy:
     def asset() -> address: view
@@ -195,7 +195,7 @@ API_VERSION: constant(String[28]) = "3.1.1"
 # Permissioned functions are assigned a Role.
 # Roles can govern closely related functions and be combined in any combination.
 # Follows python Enum patterns so the first Enum == 1 and doubles each time.
-enum Roles:
+flag Roles:
     ADD_STRATEGY_MANAGER # Can add strategies to the vault.
     REVOKE_STRATEGY_MANAGER # Can remove strategies from the vault.
     FORCE_REVOKE_MANAGER # Can force remove a strategy causing a loss.
@@ -211,11 +211,11 @@ enum Roles:
     DEBT_PURCHASER # Can purchase bad debt from the vault.
     EMERGENCY_MANAGER # Can shutdown or pause vault in an emergency.
 
-enum StrategyChangeType:
+flag StrategyChangeType:
     ADDED
     REVOKED
 
-enum Rounding:
+flag Rounding:
     ROUND_DOWN
     ROUND_UP
 
@@ -294,7 +294,7 @@ DOMAIN_TYPE_HASH: constant(bytes32) = keccak256('EIP712Domain(string name,string
 PERMIT_TYPE_HASH: constant(bytes32) = keccak256("Permit(address owner,address spender,uint256 value,uint256 nonce,uint256 deadline)")
 
 # Constructor
-@external
+@deploy
 def __init__():
     # Set `asset` so it cannot be re-initialized.
     self.asset = self
@@ -327,7 +327,7 @@ def initialize(
 
     self.asset = asset
     # Get the decimals for the vault to use.
-    self.decimals = ERC20Detailed(asset).decimals()
+    self.decimals = staticcall IERC20Detailed(asset).decimals()
     
     # Set the factory as the deployer address.
     self.factory = msg.sender
@@ -360,7 +360,7 @@ def _transfer(sender: address, receiver: address, amount: uint256):
 
     transfer_hook: address = self.transfer_hook
     if transfer_hook != empty(address):
-        ITransferHook(transfer_hook).post_transfer(msg.sender, sender, receiver, amount)
+        extcall ITransferHook(transfer_hook).post_transfer(msg.sender, sender, receiver, amount)
 
 @internal
 def _transfer_from(sender: address, receiver: address, amount: uint256) -> bool:
@@ -432,7 +432,7 @@ def _unlocked_shares() -> uint256:
     unlocked_shares: uint256 = 0
     if _full_profit_unlock_date > block.timestamp:
         # If we have not fully unlocked, we need to calculate how much has been.
-        unlocked_shares = self.profit_unlocking_rate * (block.timestamp - self.last_profit_update) / MAX_BPS_EXTENDED
+        unlocked_shares = self.profit_unlocking_rate * (block.timestamp - self.last_profit_update) // MAX_BPS_EXTENDED
 
     elif _full_profit_unlock_date != 0:
         # All shares have been unlocked
@@ -470,7 +470,7 @@ def _convert_to_assets(shares: uint256, rounding: Rounding) -> uint256:
         return shares
 
     numerator: uint256 = shares * self._total_assets()
-    amount: uint256 = numerator / total_supply
+    amount: uint256 = numerator // total_supply
     if rounding == Rounding.ROUND_UP and numerator % total_supply != 0:
         amount += 1
 
@@ -498,7 +498,7 @@ def _convert_to_shares(assets: uint256, rounding: Rounding) -> uint256:
         return 0
     
     numerator: uint256 = assets * total_supply
-    shares: uint256 = numerator / total_assets
+    shares: uint256 = numerator // total_assets
     if rounding == Rounding.ROUND_UP and numerator % total_assets != 0:
         shares += 1
 
@@ -508,19 +508,19 @@ def _convert_to_shares(assets: uint256, rounding: Rounding) -> uint256:
 def _erc20_safe_approve(token: address, spender: address, amount: uint256):
     # Used only to approve tokens that are not the type managed by this Vault.
     # Used to handle non-compliant tokens like USDT
-    assert ERC20(token).approve(spender, amount, default_return_value=True), "approval failed"
+    assert extcall IERC20(token).approve(spender, amount, default_return_value=True), "approval failed"
 
 @internal
 def _erc20_safe_transfer_from(token: address, sender: address, receiver: address, amount: uint256):
     # Used only to transfer tokens that are not the type managed by this Vault.
     # Used to handle non-compliant tokens like USDT
-    assert ERC20(token).transferFrom(sender, receiver, amount, default_return_value=True), "transfer failed"
+    assert extcall IERC20(token).transferFrom(sender, receiver, amount, default_return_value=True), "transfer failed"
 
 @internal
 def _erc20_safe_transfer(token: address, receiver: address, amount: uint256):
     # Used only to send tokens that are not the type managed by this Vault.
     # Used to handle non-compliant tokens like USDT
-    assert ERC20(token).transfer(receiver, amount, default_return_value=True), "transfer failed"
+    assert extcall IERC20(token).transfer(receiver, amount, default_return_value=True), "transfer failed"
 
 @internal
 def _issue_shares(shares: uint256, recipient: address):
@@ -528,6 +528,20 @@ def _issue_shares(shares: uint256, recipient: address):
     self.total_supply += shares
 
     log Transfer(empty(address), recipient, shares)
+
+
+@view
+@internal
+def _token_balance(token: address, owner: address) -> uint256:
+    return staticcall IERC20(token).balanceOf(owner)
+
+
+@view
+@internal
+def _strategy_withdrawable_assets(strategy: address) -> uint256:
+    max_shares: uint256 = staticcall IStrategy(strategy).maxRedeem(self)
+    return staticcall IStrategy(strategy).convertToAssets(max_shares)
+
 
 ## ERC4626 ##
 @view
@@ -542,7 +556,7 @@ def _max_deposit(receiver: address) -> uint256:
     # If there is a deposit hook set use that.
     deposit_hook: address = self.deposit_hook
     if deposit_hook != empty(address):
-        return IDepositHook(deposit_hook).available_deposit_limit(receiver)
+        return staticcall IDepositHook(deposit_hook).available_deposit_limit(receiver)
     
     # Else use the standard flow.
     _deposit_limit: uint256 = self.deposit_limit
@@ -603,7 +617,7 @@ def _max_withdraw(
         return min(
             # Use the min between the returned value and the max.
             # Means the hook doesn't need to account for balances or conversions.
-            IWithdrawHook(withdraw_hook).available_withdraw_limit(owner, max_loss, _strategies),
+            staticcall IWithdrawHook(withdraw_hook).available_withdraw_limit(owner, max_loss, _strategies),
             max_assets
         )
     
@@ -614,7 +628,7 @@ def _max_withdraw(
         have: uint256 = current_idle
         loss: uint256 = 0
 
-        for strategy in _strategies:
+        for strategy: address in _strategies:
             # Can't use an invalid strategy.
             assert self.strategies[strategy].activation != 0, "inactive strategy"
 
@@ -631,16 +645,14 @@ def _max_withdraw(
             unrealised_loss: uint256 = self._assess_share_of_unrealised_losses(strategy, current_debt, to_withdraw)
 
             # See if any limit is enforced by the strategy.
-            strategy_limit: uint256 = IStrategy(strategy).convertToAssets(
-                IStrategy(strategy).maxRedeem(self)
-            )
+            strategy_limit: uint256 = self._strategy_withdrawable_assets(strategy)
 
             # Adjust accordingly if there is a max withdraw limit.
             realizable_withdraw: uint256 = to_withdraw - unrealised_loss
             if strategy_limit < realizable_withdraw:
                 if unrealised_loss != 0:
                     # lower unrealised loss proportional to the limit.
-                    unrealised_loss = unrealised_loss * strategy_limit / realizable_withdraw
+                    unrealised_loss = unrealised_loss * strategy_limit // realizable_withdraw
 
                 # Still count the unrealised loss as withdrawable.
                 to_withdraw = strategy_limit + unrealised_loss
@@ -652,7 +664,7 @@ def _max_withdraw(
             # If there would be a loss with a non-maximum `max_loss` value.
             if unrealised_loss > 0 and max_loss < MAX_BPS:
                 # Check if the loss is greater than the allowed range.
-                if loss + unrealised_loss > (have + to_withdraw) * max_loss / MAX_BPS:
+                if loss + unrealised_loss > (have + to_withdraw) * max_loss // MAX_BPS:
                     # If so use the amounts up till now.
                     break
 
@@ -698,7 +710,7 @@ def _deposit(recipient: address, assets: uint256, shares: uint256):
 
     deposit_hook: address = self.deposit_hook
     if deposit_hook != empty(address):
-        IDepositHook(deposit_hook).post_deposit(msg.sender, recipient, assets, shares)
+        extcall IDepositHook(deposit_hook).post_deposit(msg.sender, recipient, assets, shares)
 
 @view
 @internal
@@ -712,8 +724,8 @@ def _assess_share_of_unrealised_losses(strategy: address, strategy_current_debt:
     wants to withdraw 1_000 tokens, the losses that they will take is 100 token
     """
     # The actual amount that the debt is currently worth.
-    vault_shares: uint256 = IStrategy(strategy).balanceOf(self)
-    strategy_assets: uint256 = IStrategy(strategy).convertToAssets(vault_shares)
+    vault_shares: uint256 = self._token_balance(strategy, self)
+    strategy_assets: uint256 = staticcall IStrategy(strategy).convertToAssets(vault_shares)
     
     # If no losses, return 0
     if strategy_assets >= strategy_current_debt or strategy_current_debt == 0:
@@ -722,7 +734,7 @@ def _assess_share_of_unrealised_losses(strategy: address, strategy_current_debt:
     # Users will withdraw assets_needed divided by loss ratio (strategy_assets / strategy_current_debt - 1).
     # NOTE: If there are unrealised losses, the user will take his share.
     numerator: uint256 = assets_needed * strategy_assets
-    users_share_of_loss: uint256 = assets_needed - numerator / strategy_current_debt
+    users_share_of_loss: uint256 = assets_needed - numerator // strategy_current_debt
     # Always round up.
     if numerator % strategy_current_debt != 0 and users_share_of_loss < assets_needed:
         users_share_of_loss += 1
@@ -740,12 +752,12 @@ def _withdraw_from_strategy(strategy: address, assets_to_withdraw: uint256):
     # Need to get shares since we use redeem to be able to take on losses.
     shares_to_redeem: uint256 = min(
         # Use previewWithdraw since it should round up.
-        IStrategy(strategy).previewWithdraw(assets_to_withdraw), 
+        staticcall IStrategy(strategy).previewWithdraw(assets_to_withdraw),
         # And check against our actual balance.
-        IStrategy(strategy).balanceOf(self)
+        self._token_balance(strategy, self)
     )
     # Redeem the shares.
-    IStrategy(strategy).redeem(shares_to_redeem, self, self)
+    extcall IStrategy(strategy).redeem(shares_to_redeem, self, self)
 
 @internal
 def _redeem(
@@ -782,7 +794,7 @@ def _redeem(
     _strategies: DynArray[address, MAX_QUEUE] = self._withdraw_queue(strategies)
     
     if withdraw_hook != empty(address):
-        assert assets <= IWithdrawHook(withdraw_hook).available_withdraw_limit(owner, max_loss, _strategies), "exceed withdraw limit"
+        assert assets <= staticcall IWithdrawHook(withdraw_hook).available_withdraw_limit(owner, max_loss, _strategies), "exceed withdraw limit"
 
     assert self.balance_of[owner] >= shares, "insufficient shares to redeem"
     
@@ -809,9 +821,9 @@ def _redeem(
         assets_to_withdraw: uint256 = 0
 
         # To compare against real withdrawals from strategies
-        previous_balance: uint256 = ERC20(_asset).balanceOf(self)
+        previous_balance: uint256 = self._token_balance(_asset, self)
 
-        for strategy in _strategies:
+        for strategy: address in _strategies:
             # Make sure we have a valid strategy.
             assert self.strategies[strategy].activation != 0, "inactive strategy"
 
@@ -823,9 +835,7 @@ def _redeem(
 
             # Cache max_withdraw now for use if unrealized loss > 0
             # Use maxRedeem and convert it since we use redeem.
-            max_withdraw: uint256 = IStrategy(strategy).convertToAssets(
-                IStrategy(strategy).maxRedeem(self)
-            )
+            max_withdraw: uint256 = self._strategy_withdrawable_assets(strategy)
 
             # CHECK FOR UNREALISED LOSSES
             # If unrealised losses > 0, then the user will take the proportional share 
@@ -841,7 +851,7 @@ def _redeem(
                     # How much would we want to withdraw
                     wanted: uint256 = assets_to_withdraw - unrealised_losses_share
                     # Get the proportion of unrealised comparing what we want vs. what we can get
-                    unrealised_losses_share = unrealised_losses_share * max_withdraw / wanted
+                    unrealised_losses_share = unrealised_losses_share * max_withdraw // wanted
                     # Adjust assets_to_withdraw so all future calculations work correctly
                     assets_to_withdraw = max_withdraw + unrealised_losses_share
                 
@@ -874,7 +884,7 @@ def _redeem(
             
             # WITHDRAW FROM STRATEGY
             self._withdraw_from_strategy(strategy, assets_to_withdraw)
-            post_balance: uint256 = ERC20(_asset).balanceOf(self)
+            post_balance: uint256 = self._token_balance(_asset, self)
             
             # Always check against the real amounts.
             withdrawn: uint256 = post_balance - previous_balance
@@ -926,7 +936,7 @@ def _redeem(
     # Check if there is a loss and a non-default value was set.
     if assets > requested_assets and max_loss < MAX_BPS:
         # Assure the loss is within the allowed range.
-        assert assets - requested_assets <= assets * max_loss / MAX_BPS, "too much loss"
+        assert assets - requested_assets <= assets * max_loss // MAX_BPS, "too much loss"
 
     # First burn the corresponding shares from the redeemer.
     self._burn_shares(shares, owner)
@@ -938,7 +948,7 @@ def _redeem(
     log Withdraw(sender, receiver, owner, requested_assets, shares)
 
     if withdraw_hook != empty(address):
-        IWithdrawHook(withdraw_hook).post_withdraw(sender, receiver, owner, requested_assets, shares)
+        extcall IWithdrawHook(withdraw_hook).post_withdraw(sender, receiver, owner, requested_assets, shares)
 
     return requested_assets
 
@@ -946,16 +956,16 @@ def _redeem(
 @internal
 def _add_strategy(new_strategy: address, add_to_queue: bool):
     assert new_strategy not in [self, empty(address)], "strategy cannot be zero address"
-    assert IStrategy(new_strategy).asset() == self.asset, "invalid asset"
+    assert staticcall IStrategy(new_strategy).asset() == self.asset, "invalid asset"
     assert self.strategies[new_strategy].activation == 0, "strategy already active"
 
     # Add the new strategy to the mapping.
-    self.strategies[new_strategy] = StrategyParams({
-        activation: block.timestamp,
-        last_report: block.timestamp,
-        current_debt: 0,
-        max_debt: 0
-    })
+    self.strategies[new_strategy] = StrategyParams(
+        activation=block.timestamp,
+        last_report=block.timestamp,
+        current_debt=0,
+        max_debt=0
+    )
 
     # If we are adding to the queue and the default queue has space, add the strategy.
     if add_to_queue and len(self.default_queue) < MAX_QUEUE:
@@ -977,16 +987,16 @@ def _revoke_strategy(strategy: address, force: bool=False):
         log StrategyReported(strategy, 0, loss, 0, 0, 0, 0)
 
     # Set strategy params all back to 0 (WARNING: it can be re-added).
-    self.strategies[strategy] = StrategyParams({
-      activation: 0,
-      last_report: 0,
-      current_debt: 0,
-      max_debt: 0
-    })
+    self.strategies[strategy] = StrategyParams(
+        activation=0,
+        last_report=0,
+        current_debt=0,
+        max_debt=0
+    )
 
     # Remove strategy if it is in the default queue.
     new_queue: DynArray[address, MAX_QUEUE] = []
-    for _strategy in self.default_queue:
+    for _strategy: address in self.default_queue:
         # Add all strategies to the new queue besides the one revoked.
         if _strategy != strategy:
             new_queue.append(_strategy)
@@ -1036,9 +1046,7 @@ def _update_debt(strategy: address, target_debt: uint256, max_loss: uint256) -> 
 
         # Check how much we are able to withdraw.
         # Use maxRedeem and convert since we use redeem.
-        withdrawable: uint256 = IStrategy(strategy).convertToAssets(
-            IStrategy(strategy).maxRedeem(self)
-        )
+        withdrawable: uint256 = self._strategy_withdrawable_assets(strategy)
 
         # If insufficient withdrawable, withdraw what we can.
         if withdrawable < assets_to_withdraw:
@@ -1055,9 +1063,9 @@ def _update_debt(strategy: address, target_debt: uint256, max_loss: uint256) -> 
         _asset: address = self.asset
 
         # Always check the actual amount withdrawn.
-        pre_balance: uint256 = ERC20(_asset).balanceOf(self)
+        pre_balance: uint256 = self._token_balance(_asset, self)
         self._withdraw_from_strategy(strategy, assets_to_withdraw)
-        post_balance: uint256 = ERC20(_asset).balanceOf(self)
+        post_balance: uint256 = self._token_balance(_asset, self)
         
         # making sure we are changing idle according to the real result no matter what. 
         # We pull funds with {redeem} so there can be losses or rounding differences.
@@ -1066,7 +1074,7 @@ def _update_debt(strategy: address, target_debt: uint256, max_loss: uint256) -> 
         # If we didn't get the amount we asked for and there is a max loss.
         if withdrawn < assets_to_withdraw and max_loss < MAX_BPS:
             # Make sure the loss is within the allowed range.
-            assert unsafe_sub(assets_to_withdraw, withdrawn) <= assets_to_withdraw * max_loss / MAX_BPS, "too much loss"
+            assert unsafe_sub(assets_to_withdraw, withdrawn) <= assets_to_withdraw * max_loss // MAX_BPS, "too much loss"
 
         # If we got too much make sure not to increase PPS.
         elif withdrawn > assets_to_withdraw:
@@ -1090,7 +1098,7 @@ def _update_debt(strategy: address, target_debt: uint256, max_loss: uint256) -> 
                 return current_debt
 
         # Vault is increasing debt with the strategy by sending more funds.
-        max_deposit: uint256 = IStrategy(strategy).maxDeposit(self)
+        max_deposit: uint256 = staticcall IStrategy(strategy).maxDeposit(self)
         if max_deposit == 0:
             return current_debt
 
@@ -1122,9 +1130,9 @@ def _update_debt(strategy: address, target_debt: uint256, max_loss: uint256) -> 
             self._erc20_safe_approve(_asset, strategy, assets_to_deposit)
 
             # Always update based on actual amounts deposited.
-            pre_balance: uint256 = ERC20(_asset).balanceOf(self)
-            IStrategy(strategy).deposit(assets_to_deposit, self)
-            post_balance: uint256 = ERC20(_asset).balanceOf(self)
+            pre_balance: uint256 = self._token_balance(_asset, self)
+            extcall IStrategy(strategy).deposit(assets_to_deposit, self)
+            post_balance: uint256 = self._token_balance(_asset, self)
 
             # Make sure our approval is always back to 0.
             self._erc20_safe_approve(_asset, strategy, 0)
@@ -1180,14 +1188,14 @@ def _process_report(strategy: address) -> (uint256, uint256):
         # Vault assesses profits using 4626 compliant interface. 
         # NOTE: It is important that a strategies `convertToAssets` implementation
         # cannot be manipulated or else the vault could report incorrect gains/losses.
-        strategy_shares: uint256 = IStrategy(strategy).balanceOf(self)
+        strategy_shares: uint256 = self._token_balance(strategy, self)
         # How much the vaults position is worth.
-        total_assets = IStrategy(strategy).convertToAssets(strategy_shares)
+        total_assets = staticcall IStrategy(strategy).convertToAssets(strategy_shares)
         # How much the vault had deposited to the strategy.
         current_debt = self.strategies[strategy].current_debt
     else:
         # Accrue any airdropped `asset` into `total_idle`
-        total_assets = ERC20(_asset).balanceOf(self)
+        total_assets = self._token_balance(_asset, self)
         current_debt = self.total_idle
     
     gain: uint256 = 0
@@ -1211,11 +1219,11 @@ def _process_report(strategy: address) -> (uint256, uint256):
     # If accountant is not set, fees and refunds remain unchanged.
     accountant: address = self.accountant
     if accountant != empty(address):
-        total_fees, total_refunds = IAccountant(accountant).report(strategy, gain, loss)
+        total_fees, total_refunds = extcall IAccountant(accountant).report(strategy, gain, loss)
 
         if total_refunds > 0:
             # Make sure we have enough approval and enough asset to pull.
-            total_refunds = min(total_refunds, min(ERC20(_asset).balanceOf(accountant), ERC20(_asset).allowance(accountant, self)))
+            total_refunds = min(total_refunds, min(self._token_balance(_asset, accountant), staticcall IERC20(_asset).allowance(accountant, self)))
 
     # Total fees to charge in shares.
     total_fees_shares: uint256 = 0
@@ -1234,15 +1242,15 @@ def _process_report(strategy: address) -> (uint256, uint256):
         # If we have fees then get the proportional amount of shares to issue.
         if total_fees > 0:
             # Get the total amount shares to issue for the fees.
-            total_fees_shares = shares_to_burn * total_fees / (loss + total_fees)
+            total_fees_shares = shares_to_burn * total_fees // (loss + total_fees)
 
             # Get the protocol fee config for this vault.
-            protocol_fee_bps, protocol_fee_recipient = IFactory(self.factory).protocol_fee_config()
+            protocol_fee_bps, protocol_fee_recipient = staticcall IFactory(self.factory).protocol_fee_config()
 
             # If there is a protocol fee.
             if protocol_fee_bps > 0:
                 # Get the percent of fees to go to protocol fees.
-                protocol_fees_shares = total_fees_shares * convert(protocol_fee_bps, uint256) / MAX_BPS
+                protocol_fees_shares = total_fees_shares * convert(protocol_fee_bps, uint256) // MAX_BPS
 
 
     # Shares to lock is any amount that would otherwise increase the vaults PPS.
@@ -1328,9 +1336,9 @@ def _process_report(strategy: address) -> (uint256, uint256):
             previously_locked_time = (total_locked_shares - shares_to_lock) * (_full_profit_unlock_date - block.timestamp)
 
         # new_profit_locking_period is a weighted average between the remaining time of the previously locked shares and the profit_max_unlock_time
-        new_profit_locking_period: uint256 = (previously_locked_time + shares_to_lock * profit_max_unlock_time) / total_locked_shares
+        new_profit_locking_period: uint256 = (previously_locked_time + shares_to_lock * profit_max_unlock_time) // total_locked_shares
         # Calculate how many shares unlock per second.
-        self.profit_unlocking_rate = total_locked_shares * MAX_BPS_EXTENDED / new_profit_locking_period
+        self.profit_unlocking_rate = total_locked_shares * MAX_BPS_EXTENDED // new_profit_locking_period
         # Calculate how long until the full amount of shares is unlocked.
         self.full_profit_unlock_date = block.timestamp + new_profit_locking_period
         # Update the last profitable report timestamp.
@@ -1352,7 +1360,7 @@ def _process_report(strategy: address) -> (uint256, uint256):
         gain,
         loss,
         current_debt,
-        total_fees * convert(protocol_fee_bps, uint256) / MAX_BPS, # Protocol Fees
+        total_fees * convert(protocol_fee_bps, uint256) // MAX_BPS, # Protocol Fees
         total_fees,
         total_refunds
     )
@@ -1404,7 +1412,7 @@ def set_default_queue(new_default_queue: DynArray[address, MAX_QUEUE]):
     self._enforce_role(msg.sender, Roles.QUEUE_MANAGER)
 
     # Make sure every strategy in the new queue is active.
-    for strategy in new_default_queue:
+    for strategy: address in new_default_queue:
         assert self.strategies[strategy].activation != 0, "!inactive"
 
     # Save the new queue.
@@ -1693,7 +1701,7 @@ def get_default_queue() -> DynArray[address, MAX_QUEUE]:
 
 ## REPORTING MANAGEMENT ##
 @external
-@nonreentrant("lock")
+@nonreentrant
 def process_report(strategy: address) -> (uint256, uint256):
     """
     @notice Process the report of a strategy.
@@ -1704,7 +1712,7 @@ def process_report(strategy: address) -> (uint256, uint256):
     return self._process_report(strategy)
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def buy_debt(strategy: address, amount: uint256):
     """
     @notice Used for governance to buy bad debt from the vault.
@@ -1732,7 +1740,7 @@ def buy_debt(strategy: address, amount: uint256):
     # We get the proportion of the debt that is being bought and
     # transfer the equivalent shares. We assume this is being used
     # due to strategy issues so won't rely on its conversion rates.
-    shares: uint256 = IStrategy(strategy).balanceOf(self) * _amount / current_debt
+    shares: uint256 = self._token_balance(strategy, self) * _amount // current_debt
 
     assert shares > 0, "cannot buy zero"
 
@@ -1802,7 +1810,7 @@ def update_max_debt_for_strategy(strategy: address, new_max_debt: uint256):
     log UpdatedMaxDebtForStrategy(msg.sender, strategy, new_max_debt)
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def update_debt(
     strategy: address, 
     target_debt: uint256, 
@@ -1860,7 +1868,7 @@ def shutdown_vault():
 ## SHARE MANAGEMENT ##
 ## ERC20 + ERC4626 ##
 @external
-@nonreentrant("lock")
+@nonreentrant
 def deposit(assets: uint256, receiver: address) -> uint256:
     """
     @notice Deposit assets into the vault.
@@ -1872,14 +1880,14 @@ def deposit(assets: uint256, receiver: address) -> uint256:
     amount: uint256 = assets
     # Deposit all if sent with max uint
     if amount == max_value(uint256):
-        amount = ERC20(self.asset).balanceOf(msg.sender)
+        amount = self._token_balance(self.asset, msg.sender)
 
     shares: uint256 = self._convert_to_shares(amount, Rounding.ROUND_DOWN)
     self._deposit(receiver, amount, shares)
     return shares
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def mint(shares: uint256, receiver: address) -> uint256:
     """
     @notice Mint shares for the receiver.
@@ -1892,7 +1900,7 @@ def mint(shares: uint256, receiver: address) -> uint256:
     return assets
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def withdraw(
     assets: uint256, 
     receiver: address, 
@@ -1915,7 +1923,7 @@ def withdraw(
     return shares
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def redeem(
     shares: uint256, 
     receiver: address, 
@@ -1949,7 +1957,7 @@ def approve(spender: address, amount: uint256) -> bool:
     return self._approve(msg.sender, spender, amount)
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def transfer(receiver: address, amount: uint256) -> bool:
     """
     @notice Transfer shares to a receiver.
@@ -1962,7 +1970,7 @@ def transfer(receiver: address, amount: uint256) -> bool:
     return True
 
 @external
-@nonreentrant("lock")
+@nonreentrant
 def transferFrom(sender: address, receiver: address, amount: uint256) -> bool:
     """
     @notice Transfer shares from a sender to a receiver.
