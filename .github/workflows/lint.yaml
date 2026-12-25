@@ -47,6 +47,15 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-pip-${{ hashFiles('**/requirements.txt') }}
             ${{ runner.os }}-pip-
+      - name: Seed cache probe
+        run: |
+          mkdir -p pip-cache-probe
+          echo "probe ${{ github.event_name }}" > pip-cache-probe/marker.txt
+      - name: Save cache probe
+        uses: actions/cache/save@v4
+        with:
+          path: pip-cache-probe
+          key: Linux-pip-probe-${{ github.run_id }}
       - name: Install python dependencies
         run: pip install -r requirements.txt
 
